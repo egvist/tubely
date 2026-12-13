@@ -7,6 +7,8 @@ import (
 	"os"
 	"path/filepath"
 	"mime"
+	"crypto/rand"
+	"encoding/base64"
 
 	"github.com/bootdotdev/learn-file-storage-s3-golang-starter/internal/auth"
 	"github.com/google/uuid"
@@ -91,8 +93,17 @@ func (cfg *apiConfig) handlerUploadThumbnail(w http.ResponseWriter, r *http.Requ
 		return
 	}
 
+	//Generate random bytes
+	randomBytes := make([]byte, 32)
+	_, err = rand.Read(randomBytes)
+	if err != nil {
+		respondWithError(w, http.StatusInternalServerError, "Unable to generate random file name", err)
+		return
+	}
+	randomName := base64.RawURLEncoding.EncodeToString(randomBytes)
+	
 	//Generate file name and path
-	fileName := videoID.String() + extension
+	fileName := randomName + extension
 	filePath := filepath.Join(cfg.assetsRoot, fileName)
 
 	//Create file on disk

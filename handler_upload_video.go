@@ -1,7 +1,163 @@
 package main
 
 import (
-	"net/http"
+    "crypto/rand"
+    "encoding/hex"
+    "fmt"
+    "io"
+    "mime"
+    "net/http"
+    "os"
+
+    "github.com/aws/aws-sdk-go-v2/aws"
+    "github.com/aws/aws-sdk-go-v2/service/s3"
+    "github.com/bootdotdev/learn-file-storage-s3-golang-starter/internal/auth"
+    "github.com/google/uuid"
 )
 
-func (cfg *apiConfig) handlerUploadVideo(w http.ResponseWriter, r *http.Request) {}
+func (cfg *apiConfig) handlerUploadVideo(w http.ResponseWriter, r *http.Request) {
+    // Set upload limit to 1 GiB
+    const maxUploadSize = 1 << 30
+
+    r.Body = http.MaxBytesReader(w, r.Body, maxUploadSize)
+
+    // Parse video ID
+    videoIDString := r.PathValue("videoID")
+    videoID, err := uuid.Parse(videoIDString)
+    if err != nil {
+        respondWithError(w, http.StatusBadRequest, "Invalid ID", err)
+        return
+    }
+
+    // Get JWT
+    token, err := auth.GetBearerToken(r.Header)
+    if err != nil {
+        respondWithError(w, http.StatusUnauthorized, "Couldn't find JWT", err)
+        return
+    }
+
+    // Validate JWT
+    userID, err := auth.ValidateJWT(token, cfg.jwtSecret)
+    if err != nil {
+        respondWithError(w, http.StatusUnauthorized, "Couldn't validate JWT", err)
+        return
+    }
+
+    // Get video metadata
+    video, err := cfg.db.GetVideo(videoID)
+    if err != nil {
+        respondWithError(w, http.StatusNotFound, "Couldn't find video", err)
+        return
+    }
+
+    // Check video ownership
+    if video.UserID != userID {
+        respondWithError(w, http.StatusUnauthorized, "Not authorized to update this video", nil)
+        return
+    }
+
+    // Parse multipart form
+    const maxMemory = 10 << 20
+
+    err = r.ParseMultipartForm(maxMemory)
+    if err != nil {
+        respondWithError(w, http.StatusBadRequest, "Unable to parse multipart form", err)
+        return
+    }
+
+    // Clean up multipart temporary files
+    defer r.MultipartForm.RemoveAll()
+
+    // Get uploaded video
+    file, header, err := r.FormFile("video")
+    if err != nil {
+        respondWithError(w, http.StatusBadRequest, "Unable to parse form file", err)
+        return
+    }
+    defer file.Close()
+
+    // Get MIME type
+    mediaType := header.Header.Get("Content-Type")
+
+    mimeMediaType, _, err := mime.ParseMediaType(mediaType)
+    if err != nil {
+        respondWithError(w, http.StatusBadRequest, "Invalid media type", err)
+        return
+    }
+
+    // Validate video format
+    if mimeMediaType != "video/mp4" {
+        respondWithError(w, http.StatusBadRequest, "Unsupported video type", nil)
+        return
+    }
+
+    // Create temporary file
+    tempFile, err := os.CreateTemp("", "tubely-upload-*.mp4")
+    if err != nil {
+        respondWithError(w, http.StatusInternalServerError, "Unable to create temporary file", err)
+        return
+    }
+
+    defer os.Remove(tempFile.Name())
+    defer tempFile.Close()
+
+    // Copy uploaded video to temporary file
+    _, err = io.Copy(tempFile, file)
+    if err != nil {
+        respondWithError(w, http.StatusInternalServerError, "Unable to copy video", err)
+        return
+    }
+
+    // Reset file pointer
+    _, err = tempFile.Seek(0, io.SeekStart)
+    if err != nil {
+        respondWithError(w, http.StatusInternalServerError, "Unable to seek temporary file", err)
+        return
+    }
+
+    // Generate random object key
+    randomBytes := make([]byte, 32)
+
+    _, err = rand.Read(randomBytes)
+    if err != nil {
+        respondWithError(w, http.StatusInternalServerError, "Unable to generate random file name", err)
+        return
+    }
+
+    fileKey := hex.EncodeToString(randomBytes) + ".mp4"
+
+    // Upload video to Amazon S3
+    _, err = cfg.s3Client.PutObject(
+        r.Context(),
+        &s3.PutObjectInput{
+            Bucket:      aws.String(cfg.s3Bucket),
+            Key:         aws.String(fileKey),
+            Body:        tempFile,
+            ContentType: aws.String(mimeMediaType),
+        },
+    )
+    if err != nil {
+        respondWithError(w, http.StatusInternalServerError, "Unable to upload video to S3", err)
+        return
+    }
+
+    // Generate S3 video URL
+    videoURL := fmt.Sprintf(
+        "https://%s.s3.%s.amazonaws.com/%s",
+        cfg.s3Bucket,
+        cfg.s3Region,
+        fileKey,
+    )
+
+    // Update video metadata
+    video.VideoURL = &videoURL
+
+    err = cfg.db.UpdateVideo(video)
+    if err != nil {
+        respondWithError(w, http.StatusInternalServerError, "Couldn't update video", err)
+        return
+    }
+
+    // Return updated video
+    respondWithJSON(w, http.StatusOK, video)
+}
