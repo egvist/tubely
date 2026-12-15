@@ -108,13 +108,47 @@ func (cfg *apiConfig) handlerUploadVideo(w http.ResponseWriter, r *http.Request)
         return
     }
 
+    aspectRatio, err := getVideoAspectRatio(tempFile.Name())
+    if err != nil {
+        respondWithError(w, http.StatusInternalServerError, "Unable to determine video aspect ratio", err)
+        return
+    }
+
+    var prefix string
+
+    switch aspectRatio {
+    case "16:9":
+        prefix = "landscape"
+    case "9:16":
+        prefix = "portrait"
+    default:
+        prefix = "other"
+    }
+
+    //Process video for fast start
+    processedPath, err := processVideoForFastStart(tempFile.Name())
+    if err != nil {
+        respondWithError(w, http.StatusInternalServerError, "Unable to process video for fast start", err)
+        return
+    }
+    defer os.Remove(processedPath)
+
+    //Open processed video
+    processedFile, err := os.Open(processedPath)
+    if err != nil {
+        respondWithError(w, http.StatusInternalServerError, "Unable to oppen processed video", err)
+        return
+    }
+    defer processedFile.Close()
+
     // Reset file pointer
+    /* Unnecessary since we use os.Open with processed file and not using tempfile anymore
     _, err = tempFile.Seek(0, io.SeekStart)
     if err != nil {
         respondWithError(w, http.StatusInternalServerError, "Unable to seek temporary file", err)
         return
     }
-
+    */
     // Generate random object key
     randomBytes := make([]byte, 32)
 
@@ -124,7 +158,7 @@ func (cfg *apiConfig) handlerUploadVideo(w http.ResponseWriter, r *http.Request)
         return
     }
 
-    fileKey := hex.EncodeToString(randomBytes) + ".mp4"
+    fileKey := fmt.Sprintf("%s/%s.mp4",prefix, hex.EncodeToString(randomBytes))
 
     // Upload video to Amazon S3
     _, err = cfg.s3Client.PutObject(
@@ -132,7 +166,7 @@ func (cfg *apiConfig) handlerUploadVideo(w http.ResponseWriter, r *http.Request)
         &s3.PutObjectInput{
             Bucket:      aws.String(cfg.s3Bucket),
             Key:         aws.String(fileKey),
-            Body:        tempFile,
+            Body:        processedFile,
             ContentType: aws.String(mimeMediaType),
         },
     )
