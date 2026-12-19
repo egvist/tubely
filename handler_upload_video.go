@@ -176,7 +176,9 @@ func (cfg *apiConfig) handlerUploadVideo(w http.ResponseWriter, r *http.Request)
     }
 
     // Generate S3 video URL - actually tubely-private-9981,portrait/fileKey.mp4
-    videoURL := fmt.Sprintf("%s,%s",cfg.s3Bucket, fileKey)
+    //videoURL := fmt.Sprintf("%s,%s",cfg.s3Bucket, fileKey)
+
+    videoURL := fmt.Sprintf("%s/%s", cfg.s3CfDistribution, fileKey)
 
     // Update video metadata
     video.VideoURL = &videoURL
@@ -187,13 +189,6 @@ func (cfg *apiConfig) handlerUploadVideo(w http.ResponseWriter, r *http.Request)
         return
     }
 
-    //Generate presigned URL
-    signedVideo, err := cfg.dbVideoToSignedVideo(video)
-    if err != nil {
-        respondWithError(w, http.StatusInternalServerError, "Couldn't generate presigned URL", err)
-        return
-    }
-
     // Return updated video
-    respondWithJSON(w, http.StatusOK, signedVideo)
+    respondWithJSON(w, http.StatusOK, video)
 }
